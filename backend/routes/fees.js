@@ -52,4 +52,83 @@ router.post('/generate', allow('ADMIN', 'WARDEN'), async (req, res) => {
 router.put('/:id/pay', allow('ADMIN', 'WARDEN'), async (req, res) => {
   res.json(await Fee.findByIdAndUpdate(req.params.id, { status: 'PAID', paidOn: new Date(), method: req.body.method || 'Cash' }, { new: true }));
 });
+
+// Student and Staff Easypaisa in-app payment endpoints
+router.post('/pay-easypaisa', async (req, res) => {
+  try {
+    const { feeIds, transactionId, senderPhone } = req.body;
+    if (!feeIds || !Array.isArray(feeIds) || !feeIds.length) {
+      return res.status(400).json({ message: 'No fee entries selected for payment' });
+    }
+    if (!senderPhone || !senderPhone.trim()) {
+      return res.status(400).json({ message: 'Sender Easypaisa mobile number is required' });
+    }
+
+    const query = { _id: { $in: feeIds }, status: 'UNPAID' };
+    if (req.user.role === 'STUDENT') {
+      query.student = req.user._id;
+    }
+
+    const feesToPay = await Fee.find(query);
+    if (!feesToPay.length) {
+      return res.status(400).json({ message: 'No unpaid fee records found for payment' });
+    }
+
+    const now = new Date();
+    const trx = (transactionId || '').trim() || `EP-${Date.now().toString().slice(-6)}`;
+    const phone = senderPhone.trim();
+
+    await Fee.updateMany(
+      { _id: { $in: feesToPay.map((f) => f._id) } },
+      {
+        $set: {
+          status: 'PAID',
+          paidOn: now,
+          method: 'Easypaisa',
+          transactionId: trx,
+          senderPhone: phone,
+        },
+      }
+    );
+
+    const totalPaid = feesToPay.reduce((sum, f) => sum + f.amount, 0);
+
+    res.json({
+      message: `Payment of PKR ${totalPaid.toLocaleString()} confirmed via Easypaisa.`,
+      paidCount: feesToPay.length,
+      totalPaid,
+      transactionId: trx,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message || 'Payment processing failed' });
+  }
+});
+
+router.put('/:id/pay-easypaisa', async (req, res) => {
+  try {
+    const { transactionId, senderPhone } = req.body;
+    if (!senderPhone || !senderPhone.trim()) {
+      return res.status(400).json({ message: 'Sender Easypaisa mobile number is required' });
+    }
+    const query = { _id: req.params.id, status: 'UNPAID' };
+    if (req.user.role === 'STUDENT') {
+      query.student = req.user._id;
+    }
+    const fee = await Fee.findOne(query);
+    if (!fee) {
+      return res.status(404).json({ message: 'Unpaid fee record not found' });
+    }
+    fee.status = 'PAID';
+    fee.paidOn = new Date();
+    fee.method = 'Easypaisa';
+    fee.transactionId = (transactionId || '').trim() || `EP-${Date.now().toString().slice(-6)}`;
+    fee.senderPhone = senderPhone.trim();
+    await fee.save();
+
+    res.json({ message: 'Fee payment confirmed via Easypaisa', fee });
+  } catch (err) {
+    res.status(500).json({ message: err.message || 'Payment failed' });
+  }
+});
+
 module.exports = router;

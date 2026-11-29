@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { toast } from 'react-toastify';
-import { CheckCircle2, RefreshCw, Wallet, Clock, Receipt, Download, Printer, FileText, Copy, Check } from 'lucide-react';
+import { CheckCircle2, RefreshCw, Wallet, Clock, Receipt, Download, Printer, FileText, Copy, Check, CreditCard, Send } from 'lucide-react';
 import { api, errMsg, pkr, fmtDate, currentMonth, monthLabel } from '../api';
 import { useFetch } from '../hooks';
 import { useAuth } from '../context/AuthContext';
@@ -14,6 +14,13 @@ export default function Fees() {
   const [status, setStatus] = useState('');
   const [activeSlip, setActiveSlip] = useState(null);
   const [copiedEp, setCopiedEp] = useState(false);
+
+  // In-app Easypaisa Payment Modal state
+  const [epPayment, setEpPayment] = useState(null);
+  const [senderPhone, setSenderPhone] = useState(user?.phone || '');
+  const [trxId, setTrxId] = useState('');
+  const [submittingEp, setSubmittingEp] = useState(false);
+
   const { data, loading, reload } = useFetch(`/fees?month=${staff ? month : ''}&status=${status}`, [month, status]);
   const { data: st } = useFetch('/fees/structure');
   const paid = (data || []).filter((f) => f.status === 'PAID').reduce((a, f) => a + f.amount, 0);
@@ -29,9 +36,57 @@ export default function Fees() {
   };
 
   const generate = async () => {
-    try { const { data: r } = await api.post('/fees/generate', { month }); toast.success(`${r.created} fee entries created`); reload(); } catch (e) { toast.error(errMsg(e)); }
+    try {
+      const { data: r } = await api.post('/fees/generate', { month });
+      toast.success(`${r.created} fee entries created`);
+      reload();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
   };
-  const pay = async (f, method) => { try { await api.put(`/fees/${f._id}/pay`, { method }); toast.success('Marked as paid'); reload(); } catch (e) { toast.error(errMsg(e)); } };
+
+  const pay = async (f, method) => {
+    try {
+      await api.put(`/fees/${f._id}/pay`, { method });
+      toast.success('Marked as paid');
+      reload();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const openEasypaisaModal = (fees) => {
+    if (!fees || !fees.length) {
+      return toast.info('No pending fees found to pay');
+    }
+    const total = fees.reduce((sum, f) => sum + f.amount, 0);
+    setEpPayment({ fees, total });
+    setSenderPhone(user?.phone || '');
+    setTrxId('');
+  };
+
+  const handleEasypaisaSubmit = async (e) => {
+    e.preventDefault();
+    if (!senderPhone.trim()) {
+      return toast.error('Please enter your sender Easypaisa mobile number');
+    }
+    setSubmittingEp(true);
+    try {
+      const feeIds = epPayment.fees.map((f) => f._id);
+      const { data: res } = await api.post('/fees/pay-easypaisa', {
+        feeIds,
+        senderPhone: senderPhone.trim(),
+        transactionId: trxId.trim() || undefined,
+      });
+      toast.success(res.message || 'Payment confirmed via Easypaisa! Status updated to PAID.');
+      setEpPayment(null);
+      reload();
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setSubmittingEp(false);
+    }
+  };
 
   const openSlip = (fee) => {
     setActiveSlip({
@@ -40,11 +95,20 @@ export default function Fees() {
       slipNo: `SE-${fee._id.slice(-6).toUpperCase()}`,
       month: fee.month,
       student: fee.student?.name ? fee.student : user,
-      items: [{ label: FEE_LABEL[fee.type] || fee.type, amount: fee.amount, status: fee.status, paidOn: fee.paidOn, method: fee.method }],
+      items: [{
+        label: FEE_LABEL[fee.type] || fee.type,
+        amount: fee.amount,
+        status: fee.status,
+        paidOn: fee.paidOn,
+        method: fee.method,
+        transactionId: fee.transactionId,
+        senderPhone: fee.senderPhone,
+      }],
       total: fee.amount,
       status: fee.status,
       paidOn: fee.paidOn,
       method: fee.method,
+      transactionId: fee.transactionId,
     });
   };
 
@@ -69,11 +133,14 @@ export default function Fees() {
         status: f.status,
         paidOn: f.paidOn,
         method: f.method,
+        transactionId: f.transactionId,
+        senderPhone: f.senderPhone,
       })),
       total,
       status: overallStatus,
       paidOn: allPaid ? studentFees[0]?.paidOn : null,
       method: allPaid ? studentFees[0]?.method : null,
+      transactionId: allPaid ? studentFees[0]?.transactionId : null,
     });
   };
 
@@ -154,7 +221,10 @@ export default function Fees() {
         ${slip.items.map((it, idx) => `
           <tr>
             <td>${idx + 1}</td>
-            <td><strong>${it.label}</strong>${it.paidOn ? `<br><small style="color:#64748b; font-size:11px;">Paid on ${fmtDate(it.paidOn)}${it.method ? ` (${it.method})` : ''}</small>` : ''}</td>
+            <td>
+              <strong>${it.label}</strong>
+              ${it.paidOn ? `<br><small style="color:#64748b; font-size:11px;">Paid on ${fmtDate(it.paidOn)}${it.method ? ` (${it.method}${it.transactionId ? ` · TRX: ${it.transactionId}` : ''})` : ''}</small>` : ''}
+            </td>
             <td><span class="badge badge-${it.status}">${it.status}</span></td>
             <td class="tar">${pkr(it.amount)}</td>
           </tr>
@@ -169,7 +239,7 @@ export default function Fees() {
       <strong>Payment Information:</strong><br />
       • <strong>Easypaisa Account:</strong> <span style="font-size:14px; font-weight:700; color:#0e7490;">${EASYPAISA_ACCOUNT.number}</span> (Title: <strong>${EASYPAISA_ACCOUNT.title}</strong>)<br />
       • Please mention Student Roll No <strong>${sRoll}</strong> in the Easypaisa remarks / note.<br />
-      • Fee can also be paid at School Accounts Office (Cash) or via JazzCash / Bank Transfer.<br />
+      • Fee can also be paid directly through the student portal via Easypaisa or at School Accounts Office.<br />
       • Please retain this receipt / challan slip for verification.
     </div>
     <div class="footer">
@@ -221,14 +291,27 @@ export default function Fees() {
               <option value="UNPAID">Unpaid</option>
               <option value="PAID">Paid</option>
             </select>
-            <button className="btn primary" onClick={generate}><RefreshCw size={16} />Generate month</button>
+            <button className="btn primary" onClick={generate}>
+              <RefreshCw size={16} />Generate month
+            </button>
           </>
         ) : (
-          <button className="btn primary" onClick={openMonthSlip}>
-            <FileText size={16} />Download Month Slip
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {due > 0 && (
+              <button
+                className="btn primary"
+                onClick={() => openEasypaisaModal((data || []).filter((f) => f.status === 'UNPAID'))}
+              >
+                <CreditCard size={16} /> Pay Total Due ({pkr(due)})
+              </button>
+            )}
+            <button className="btn ghost" onClick={openMonthSlip}>
+              <FileText size={16} />Download Month Slip
+            </button>
+          </div>
         )}
       </PageHeader>
+
       <div className="grid-3">
         <Stat icon={Wallet} label="Collected" value={pkr(paid)} tone="green" />
         <Stat icon={Clock} label="Pending" value={pkr(due)} tone="amber" />
@@ -239,30 +322,49 @@ export default function Fees() {
         <div className="easypaisa-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className="ep-badge">Easypaisa Payment</span>
+              <span className="ep-badge">Easypaisa Live Payment</span>
               <h3 style={{ margin: 0, color: '#fff', fontSize: 16 }}>Official Fee Payment Channel</h3>
             </div>
             <small style={{ color: '#bae6fd' }}>Shan Elegance Public School & Hostel</small>
           </div>
+
           <div className="ep-row">
             <div>
-              <small style={{ color: '#e0f2fe', textTransform: 'uppercase', letterSpacing: 0.5, fontSize: 11 }}>Easypaisa Account Number</small>
+              <small style={{ color: '#e0f2fe', textTransform: 'uppercase', letterSpacing: 0.5, fontSize: 11 }}>
+                Easypaisa Account Number
+              </small>
               <div className="ep-num">{EASYPAISA_ACCOUNT.number}</div>
               <small style={{ color: '#bae6fd' }}>Account Title: <b>{EASYPAISA_ACCOUNT.title}</b></small>
             </div>
-            <button type="button" className="ep-copy-btn" onClick={copyEasypaisa}>
-              {copiedEp ? <Check size={16} /> : <Copy size={16} />}
-              {copiedEp ? 'Copied!' : 'Copy Number'}
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="ep-copy-btn" onClick={copyEasypaisa}>
+                {copiedEp ? <Check size={16} /> : <Copy size={16} />}
+                {copiedEp ? 'Copied!' : 'Copy Number'}
+              </button>
+              {due > 0 && (
+                <button
+                  type="button"
+                  className="ep-pay-now-btn"
+                  onClick={() => openEasypaisaModal((data || []).filter((f) => f.status === 'UNPAID'))}
+                >
+                  <CreditCard size={16} /> Pay In App ({pkr(due)})
+                </button>
+              )}
+            </div>
           </div>
+
           <p className="ep-instructions" style={{ margin: 0 }}>
-            {EASYPAISA_ACCOUNT.instructions}
+            {EASYPAISA_ACCOUNT.instructions} You can now pay your fees directly through the application using Easypaisa. Click <b>"Pay with Easypaisa"</b> on any unpaid item to submit your payment instantly.
           </p>
         </div>
       )}
 
       <div className="card table-wrap">
-        {loading ? <Spinner /> : !data?.length ? <Empty>No fee entries{staff ? ' — click “Generate month”.' : '.'}</Empty> : (
+        {loading ? (
+          <Spinner />
+        ) : !data?.length ? (
+          <Empty>No fee entries{staff ? ' — click “Generate month”.' : '.'}</Empty>
+        ) : (
           <table>
             <thead>
               <tr>
@@ -273,7 +375,7 @@ export default function Fees() {
                 <th>Status</th>
                 <th>Paid on</th>
                 <th>Fee Slip</th>
-                {staff && <th />}
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -287,45 +389,92 @@ export default function Fees() {
                   )}
                   <td>{f.month}</td>
                   <td>{FEE_LABEL[f.type] || f.type}</td>
-                  <td>{pkr(f.amount)}</td>
-                  <td><Badge tone={f.status === 'PAID' ? 'green' : 'red'}>{f.status}</Badge></td>
-                  <td>{fmtDate(f.paidOn)}{f.method && <small>{f.method}</small>}</td>
+                  <td><b>{pkr(f.amount)}</b></td>
+                  <td>
+                    <Badge tone={f.status === 'PAID' ? 'green' : 'red'}>
+                      {f.status}
+                    </Badge>
+                  </td>
+                  <td>
+                    {fmtDate(f.paidOn)}
+                    {f.method && (
+                      <small>
+                        {f.method}
+                        {f.transactionId ? ` · TRX: ${f.transactionId}` : ''}
+                      </small>
+                    )}
+                  </td>
                   <td>
                     <button className="btn ghost sm" onClick={() => openSlip(f)} title="View & Download Fee Slip">
                       <Download size={14} /> Slip
                     </button>
                   </td>
-                  {staff && (
-                    <td>
-                      {f.status === 'UNPAID' && (
-                        <select className="mini" defaultValue="" onChange={(e) => e.target.value && pay(f, e.target.value)}>
-                          <option value="">Mark paid…</option>
-                          <option>Cash</option>
-                          <option>JazzCash</option>
-                          <option>Easypaisa</option>
-                          <option>Bank transfer</option>
-                        </select>
-                      )}
-                      {f.status === 'PAID' && <CheckCircle2 size={18} color="#16a34a" />}
-                    </td>
-                  )}
+                  <td>
+                    {staff ? (
+                      <>
+                        {f.status === 'UNPAID' && (
+                          <select className="mini" defaultValue="" onChange={(e) => e.target.value && pay(f, e.target.value)}>
+                            <option value="">Mark paid…</option>
+                            <option>Cash</option>
+                            <option>JazzCash</option>
+                            <option>Easypaisa</option>
+                            <option>Bank transfer</option>
+                          </select>
+                        )}
+                        {f.status === 'PAID' && <CheckCircle2 size={18} color="#16a34a" />}
+                      </>
+                    ) : (
+                      <>
+                        {f.status === 'UNPAID' ? (
+                          <button
+                            type="button"
+                            className="btn sm ep-table-pay-btn"
+                            onClick={() => openEasypaisaModal([f])}
+                            title="Pay this fee using Easypaisa"
+                          >
+                            <CreditCard size={14} /> Pay Easypaisa
+                          </button>
+                        ) : (
+                          <span className="badge green" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <CheckCircle2 size={13} /> Paid
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </div>
+
       {st && (
         <div className="card">
           <h3>Fee structure (per month)</h3>
           <div className="grid-3 fee-struct">
-            <div><h4>Hostel rent / bed</h4>{(st.hostel || []).map((h) => <p key={h.beds}>{h.beds}-bed room <b>{pkr(h.rent)}</b></p>)}</div>
-            <div><h4>Mess & heating</h4><p>Mess (3 meals) <b>{pkr(st.mess)}</b></p><p>Winter heating (Nov–Mar) <b>{pkr(st.heating)}</b></p></div>
-            <div><h4>Transport</h4>{(st.transport || []).map((t) => <p key={t.route}>{t.route} <b>{pkr(t.fee)}</b></p>)}</div>
+            <div>
+              <h4>Hostel rent / bed</h4>
+              {(st.hostel || []).map((h) => (
+                <p key={h.beds}>{h.beds}-bed room <b>{pkr(h.rent)}</b></p>
+              ))}
+            </div>
+            <div>
+              <h4>Mess & heating</h4>
+              <p>Mess (3 meals) <b>{pkr(st.mess)}</b></p>
+              <p>Winter heating (Nov–Mar) <b>{pkr(st.heating)}</b></p>
+            </div>
+            <div>
+              <h4>Transport</h4>
+              {(st.transport || []).map((t) => (
+                <p key={t.route}>{t.route} <b>{pkr(t.fee)}</b></p>
+              ))}
+            </div>
           </div>
         </div>
       )}
 
+      {/* Slip Preview Modal */}
       {activeSlip && (
         <Modal title={activeSlip.title} onClose={() => setActiveSlip(null)} wide>
           <div className="fee-slip-preview">
@@ -352,7 +501,14 @@ export default function Fees() {
               <tbody>
                 {activeSlip.items.map((it, idx) => (
                   <tr key={idx}>
-                    <td><b>{it.label}</b>{it.paidOn && <small>Paid on {fmtDate(it.paidOn)} {it.method ? `(${it.method})` : ''}</small>}</td>
+                    <td>
+                      <b>{it.label}</b>
+                      {it.paidOn && (
+                        <small>
+                          Paid on {fmtDate(it.paidOn)} {it.method ? `(${it.method}${it.transactionId ? ` · TRX: ${it.transactionId}` : ''})` : ''}
+                        </small>
+                      )}
+                    </td>
                     <td><Badge tone={it.status === 'PAID' ? 'green' : 'red'}>{it.status}</Badge></td>
                     <td style={{ textAlign: 'right', fontWeight: 600 }}>{pkr(it.amount)}</td>
                   </tr>
@@ -363,6 +519,7 @@ export default function Fees() {
                 </tr>
               </tbody>
             </table>
+
             <div className="easypaisa-slip-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 4 }}>
                 <span className="ep-badge">Easypaisa Online Transfer</span>
@@ -375,11 +532,110 @@ export default function Fees() {
               </p>
             </div>
           </div>
+
           <div className="fee-slip-actions">
+            {!staff && activeSlip.status !== 'PAID' && (
+              <button
+                className="btn primary ep-pay-now-btn"
+                style={{ marginRight: 'auto' }}
+                onClick={() => {
+                  const unpaid = (data || []).filter((f) => f.status === 'UNPAID');
+                  openEasypaisaModal(unpaid.length ? unpaid : activeSlip.items);
+                }}
+              >
+                <CreditCard size={16} /> Pay via Easypaisa
+              </button>
+            )}
             <button className="btn ghost" onClick={() => setActiveSlip(null)}>Close</button>
             <button className="btn ghost" onClick={() => downloadSlip(activeSlip)}><Download size={16} />Download Slip (HTML)</button>
             <button className="btn primary" onClick={() => printSlip(activeSlip)}><Printer size={16} />Print / Save as PDF</button>
           </div>
+        </Modal>
+      )}
+
+      {/* In-App Easypaisa Payment Modal */}
+      {epPayment && (
+        <Modal title="Pay Fee via Easypaisa" onClose={() => !submittingEp && setEpPayment(null)}>
+          <form onSubmit={handleEasypaisaSubmit} className="ep-modal-content">
+            {/* Invoice summary */}
+            <div className="ep-invoice-box">
+              <div className="ep-invoice-head">
+                <span>Fee Particulars</span>
+                <span>Amount</span>
+              </div>
+              <div className="ep-invoice-items">
+                {epPayment.fees.map((fee) => (
+                  <div key={fee._id} className="ep-invoice-row">
+                    <div>
+                      <b>{FEE_LABEL[fee.type] || fee.type}</b>
+                      <small>{monthLabel(fee.month)}</small>
+                    </div>
+                    <span className="ep-invoice-amt">{pkr(fee.amount)}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="ep-invoice-total">
+                <span>Total Amount to Pay</span>
+                <strong>{pkr(epPayment.total)}</strong>
+              </div>
+            </div>
+
+            {/* Step 1: Transfer info */}
+            <div className="ep-step-box">
+              <div className="ep-step-tag">Step 1: Transfer via Easypaisa App</div>
+              <p className="ep-step-desc">
+                Open your <b>Easypaisa App</b>, select <b>Send Money &gt; Easypaisa Mobile Account</b>, and transfer <b>{pkr(epPayment.total)}</b> to:
+              </p>
+              <div className="ep-dest-account">
+                <div>
+                  <small style={{ color: '#0369a1', fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5 }}>Official Easypaisa Account</small>
+                  <div className="ep-dest-num">{EASYPAISA_ACCOUNT.number}</div>
+                  <small style={{ color: '#334155' }}>Account Title: <b>{EASYPAISA_ACCOUNT.title}</b></small>
+                </div>
+                <button type="button" className="btn sm ghost" onClick={copyEasypaisa}>
+                  {copiedEp ? <Check size={14} /> : <Copy size={14} />} {copiedEp ? 'Copied' : 'Copy Number'}
+                </button>
+              </div>
+            </div>
+
+            {/* Step 2: Verification details */}
+            <div className="ep-step-box">
+              <div className="ep-step-tag">Step 2: Enter Transfer Confirmation</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
+                <label>
+                  Sender Easypaisa Phone Number *
+                  <input
+                    type="tel"
+                    required
+                    value={senderPhone}
+                    onChange={(e) => setSenderPhone(e.target.value)}
+                    placeholder="e.g. 0348-1234567"
+                  />
+                  <small className="muted">The mobile number from which you sent the Easypaisa payment</small>
+                </label>
+
+                <label>
+                  Easypaisa Transaction ID / TRX ID (Optional)
+                  <input
+                    type="text"
+                    value={trxId}
+                    onChange={(e) => setTrxId(e.target.value)}
+                    placeholder="e.g. 8923412356 or from Easypaisa SMS"
+                  />
+                  <small className="muted">The 10-12 digit TRX ID received in Easypaisa confirmation SMS / receipt</small>
+                </label>
+              </div>
+            </div>
+
+            <div className="ep-modal-actions">
+              <button type="button" className="btn ghost" disabled={submittingEp} onClick={() => setEpPayment(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn primary ep-confirm-btn" disabled={submittingEp}>
+                {submittingEp ? 'Confirming Payment…' : `Confirm Payment of ${pkr(epPayment.total)}`}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
     </>

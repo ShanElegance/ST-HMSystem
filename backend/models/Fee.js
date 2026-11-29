@@ -7,6 +7,8 @@ const s = new mongoose.Schema({
   status: { type: String, enum: ['PAID', 'UNPAID'], default: 'UNPAID' },
   paidOn: Date,
   method: String,
+  transactionId: String,
+  senderPhone: String,
 }, { timestamps: true });
 s.index({ student: 1, month: 1, type: 1 }, { unique: true });
 module.exports = mongoose.model('Fee', s);
